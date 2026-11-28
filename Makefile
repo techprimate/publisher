@@ -16,8 +16,12 @@
 #
 # Runs focused regression tests for publisher scripts.
 .PHONY: test
-test: test-homebrew test-rpm
+test: test-homebrew test-rpm test-hooks
 	bash scripts/publish_downloads_test.sh
+
+.PHONY: test-hooks
+test-hooks:
+	bash scripts/post_publish_hooks_test.sh
 
 ## Run RPM regression in Linux (Docker on macOS)
 .PHONY: test-rpm

@@ -38,8 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       homebrew: ${{ steps.manifest.outputs.homebrew }}
+      post_publish: ${{ steps.manifest.outputs.post_publish }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install YAML parser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
       - name: Read manifest
         id: manifest
         env:
@@ -48,6 +53,7 @@ jobs:
           set -euo pipefail
           manifest="packages/${SOURCE_REPO##*/}/manifest.yaml"
           test -f "$manifest"
+          echo "post_publish=$(bash scripts/post_publish_hooks.sh "$manifest")" >> "$GITHUB_OUTPUT"
           if grep -q '^homebrew_formula:' "$manifest"; then
             echo 'homebrew=true' >> "$GITHUB_OUTPUT"
           else
@@ -73,9 +79,59 @@ jobs:
       tag: ${{ inputs.tag }}
     secrets: inherit
 
+  post-publish:
+    name: Dispatch post-publish hook
+    needs: [release-type, registry, homebrew]
+    if: always() && needs.registry.result == 'success' && (needs.homebrew.result == 'success' || needs.homebrew.result == 'skipped') && needs.release-type.outputs.post_publish != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        hook: ${{ fromJSON(needs.release-type.outputs.post_publish) }}
+    steps:
+      - name: Resolve target repository
+        id: target
+        env:
+          TARGET_REPO: ${{ matrix.hook.repository }}
+        run: echo "name=${TARGET_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate target token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.TECHPRIMATE_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.TECHPRIMATE_RELEASE_BOT_PRIVATE_KEY }}
+          owner: techprimate
+          repositories: ${{ steps.target.outputs.name }}
+          permission-actions: write
+
+      - name: Dispatch workflow
+        uses: actions/github-script@v9
+        env:
+          TARGET_REPO: ${{ matrix.hook.repository }}
+          TARGET_WORKFLOW: ${{ matrix.hook.workflow }}
+          TARGET_REF: ${{ matrix.hook.ref }}
+          HOOK_INPUTS: ${{ toJSON(matrix.hook.inputs) }}
+          TAG: ${{ inputs.tag }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const [owner, repo] = process.env.TARGET_REPO.split('/');
+            const configuredInputs = JSON.parse(process.env.HOOK_INPUTS) ?? {};
+            const inputs = Object.fromEntries(
+              Object.entries(configuredInputs).map(([key, value]) => [
+                key, value === 'release_tag' ? process.env.TAG : value,
+              ]),
+            );
+            const ref = process.env.TARGET_REF ||
+              (await github.rest.repos.get({ owner, repo })).data.default_branch;
+            await github.rest.actions.createWorkflowDispatch({
+              owner, repo, workflow_id: process.env.TARGET_WORKFLOW, ref, inputs,
+            });
+
   publish-required-check:
     name: Publish - Required Check
-    needs: [registry, homebrew]
+    needs: [registry, homebrew, post-publish]
     if: always()
     runs-on: ubuntu-latest
     steps:
