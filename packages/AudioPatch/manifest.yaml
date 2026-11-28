@@ -5,3 +5,11 @@ downloads:
     filename: AudioPatch-HAL-Installer.pkg
   - asset: AudioPatch-HAL-Uninstaller.zip
     filename: AudioPatch-HAL-Uninstaller.zip
+hooks:
+  post_publish:
+    - type: github_workflow_dispatch
+      repository: techprimate/audiopatch.app
+      workflow: update-hal-plugin.yml
+      ref: philprime/feat/update-hal-plugin-downloads
+      inputs:
+        tag: release_tag
