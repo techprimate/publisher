@@ -10,6 +10,6 @@ hooks:
     - type: github_workflow_dispatch
       repository: techprimate/audiopatch.app
       workflow: update-hal-plugin.yml
-      ref: philprime/feat/update-hal-plugin-downloads
+      ref: main
       inputs:
         tag: release_tag
