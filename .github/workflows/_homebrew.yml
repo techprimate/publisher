@@ -1,7 +1,7 @@
 name: Publish - Homebrew
 
 # Reusable workflow: renders the Homebrew formula from templates/<pkg>.rb and
-# opens an auto-merging PR against techprimate/homebrew-tap.
+# opens an auto-merging PR against techprimate/homebrew-tap and waits for merge.
 #
 # sha256 values are taken from the source release's checksums.txt — the publisher
 # copies those exact binaries to the registry, so the hashes match what is served.
@@ -20,7 +20,7 @@ jobs:
   homebrew:
     name: Update Homebrew tap
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - name: Checkout publisher
         uses: actions/checkout@v7
@@ -105,6 +105,7 @@ jobs:
           repositories: homebrew-tap
           permission-contents: write
           permission-pull-requests: write
+          permission-actions: read
 
       - name: Get GitHub App user ID
         id: app-user
@@ -147,9 +148,29 @@ jobs:
           body: "Automated formula update for `${{ inputs.source_repo }}@${{ inputs.tag }}`."
 
       - name: Enable auto-merge
-        if: steps.create-pr.outputs.pull-request-number
+        if: steps.create-pr.outputs.pull-request-number && steps.create-pr.outputs.pull-request-operation != 'closed'
         env:
           GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          PULL_REQUEST: ${{ steps.create-pr.outputs.pull-request-number }}
         run: |
-          gh pr merge --squash --auto "${{ steps.create-pr.outputs.pull-request-number }}" \
+          gh pr merge --squash --auto "$PULL_REQUEST" \
             --repo techprimate/homebrew-tap
+
+      - name: Wait for Homebrew PR to merge
+        if: steps.create-pr.outputs.pull-request-number && steps.create-pr.outputs.pull-request-operation != 'closed'
+        uses: actions/github-script@v9
+        env:
+          PULL_REQUEST: ${{ steps.create-pr.outputs.pull-request-number }}
+        with:
+          github-token: ${{ steps.tap-token.outputs.token }}
+          script: |
+            const waitForHomebrewMerge = require('./scripts/wait_for_homebrew_merge.cjs');
+            await waitForHomebrewMerge({
+              github,
+              core,
+              pullNumber: Number(process.env.PULL_REQUEST),
+            });
+
+      - name: Report unchanged Homebrew formula
+        if: ${{ !steps.create-pr.outputs.pull-request-number || steps.create-pr.outputs.pull-request-operation == 'closed' }}
+        run: echo 'Homebrew formula is already up to date.' >> "$GITHUB_STEP_SUMMARY"
