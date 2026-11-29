@@ -16,8 +16,12 @@
 #
 # Runs focused regression tests for publisher scripts.
 .PHONY: test
-test: test-homebrew test-rpm test-hooks
+test: test-homebrew test-homebrew-merge test-rpm test-hooks
 	bash scripts/publish_downloads_test.sh
+
+.PHONY: test-homebrew-merge
+test-homebrew-merge:
+	node --test scripts/wait_for_homebrew_merge_test.cjs
 
 .PHONY: test-hooks
 test-hooks:
