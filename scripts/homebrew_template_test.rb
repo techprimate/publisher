@@ -4,6 +4,7 @@ require 'yaml'
 require 'formula'
 require 'formulary'
 require 'simulate_system'
+require 'cask/cask_loader'
 require_relative 'render_homebrew'
 
 def assert_equal(expected, actual)
@@ -57,9 +58,11 @@ checksums = {
 Dir.mktmpdir('publisher-homebrew-test') do |directory|
   Dir[File.join(root, 'packages/*/manifest.yaml')].each do |manifest_path|
     manifest = YAML.safe_load_file(manifest_path)
-    next unless manifest.key?('homebrew_formula')
+    next unless manifest.key?('homebrew_formula') || manifest.key?('homebrew_cask')
 
-    name = manifest.fetch('homebrew_formula')
+    is_cask = manifest.key?('homebrew_cask')
+    name = manifest.fetch(is_cask ? 'homebrew_cask' : 'homebrew_formula')
+    artifact_directory = is_cask ? 'Casks' : 'Formula'
     template_path = File.join(root, 'templates', "#{name}.rb")
     template = File.read(template_path)
 
@@ -68,7 +71,7 @@ Dir.mktmpdir('publisher-homebrew-test') do |directory|
       rendered = render_homebrew(template, values)
       raise 'Unresolved template placeholder' if rendered.match?(/\{\{.*?\}\}/)
 
-      output_path = Pathname(directory) / version / 'Formula' / "#{name}.rb"
+      output_path = Pathname(directory) / version / artifact_directory / "#{name}.rb"
       output_path.dirname.mkpath
       output, status = Open3.capture2e(values, RbConfig.ruby, File.join(__dir__, 'render_homebrew.rb'), template_path,
                                        output_path)
@@ -78,6 +81,26 @@ Dir.mktmpdir('publisher-homebrew-test') do |directory|
 
       output, status = Open3.capture2e(HOMEBREW_BREW_FILE.to_s, 'style', output_path.to_s)
       raise "Rendered formula style failed: #{output}" unless status.success?
+
+      if is_cask
+        cask = Cask::CaskLoader.from_content(rendered)
+        asset = manifest.fetch('homebrew_cask_asset')
+        download = manifest.fetch('downloads').find { |entry| entry.fetch('asset') == asset }
+        assert_equal(version, cask.version.to_s)
+        assert_equal(checksums.fetch('SHA_DARWIN_ARM64'), cask.sha256.to_s)
+        assert_equal(
+          "https://packages.techprimate.com/#{manifest.fetch('package')}/downloads/v#{version}/#{download.fetch('filename')}",
+          cask.url.to_s
+        )
+        assert_equal(asset, cask.artifacts.grep(Cask::Artifact::Pkg).first.path.basename.to_s)
+        assert_equal([{ type: :arm, bits: 64 }], cask.depends_on.arch)
+        assert_equal('27', cask.depends_on.macos.version.to_s)
+        uninstall = cask.artifacts.grep(Cask::Artifact::Uninstall).first.directives
+        assert_equal({ pkgutil: '^com\\.techprimate\\.AudioPatchHAL\\.pkg$' }, uninstall.reject { |_, value| value == [] })
+        raise 'Missing reboot caveat' unless cask.caveats.include?('reboot')
+        raise 'Unexpected user-data removal' unless cask.artifacts.grep(Cask::Artifact::Zap).first.directives.values.all?(&:empty?)
+        next
+      end
 
       manifest.fetch('platforms').each do |platform|
         system, architecture = platform.split('-')
@@ -104,7 +127,7 @@ Dir.mktmpdir('publisher-homebrew-test') do |directory|
         end
       end
     end
-    puts "PASS: #{name} rendering, Homebrew style, platform selection, and version-scoped revisions"
+    puts "PASS: #{name} rendering, Homebrew style, and package configuration"
   end
 end
 

@@ -1,10 +1,7 @@
 name: Publish - Homebrew
 
-# Reusable workflow: renders the Homebrew formula from templates/<pkg>.rb and
-# opens an auto-merging PR against techprimate/homebrew-tap and waits for merge.
-#
-# sha256 values are taken from the source release's checksums.txt — the publisher
-# copies those exact binaries to the registry, so the hashes match what is served.
+# Renders a formula or cask and opens a tap PR after registry publication.
+# Cask installer hashes are verified against the exact source release download.
 
 on:
   workflow_call:
@@ -41,12 +38,35 @@ jobs:
           manifest="packages/${project}/manifest.yaml"
           test -f "$manifest"
           version="${TAG#v}"
+          tag_pattern=$(yq -r '.tag_pattern // ""' "$manifest")
+          if [ -n "$tag_pattern" ]; then
+            if [[ "$TAG" =~ $tag_pattern ]] && [ "${BASH_REMATCH[0]}" = "$TAG" ] && [ -n "${BASH_REMATCH[1]:-}" ]; then
+              version="${BASH_REMATCH[1]}"
+            else
+              echo 'Release tag does not match tag_pattern with a captured version.' >&2
+              exit 1
+            fi
+          fi
+          name=$(yq -r '.homebrew_cask // ""' "$manifest")
+          directory=Formula
+          if [ -n "$name" ]; then
+            directory=Casks
+            asset=$(yq -er '.homebrew_cask_asset' "$manifest")
+            filename=$(yq -er ".downloads[] | select(.asset == \"${asset}\") | .filename" "$manifest")
+            package=$(yq -er '.package' "$manifest")
+            echo "asset=$asset" >> "$GITHUB_OUTPUT"
+            echo "url=https://packages.techprimate.com/$package/downloads/v$version/$filename" >> "$GITHUB_OUTPUT"
+          else
+            name=$(yq -er '.homebrew_formula' "$manifest")
+            binary=$(yq -er '.binary' "$manifest")
+            echo "binary=$binary" >> "$GITHUB_OUTPUT"
+          fi
           {
             echo "repo_name=${project}"
-            echo "version=${version}"
-            echo "binary=$(yq -er '.binary' "$manifest")"
-            echo "formula=$(yq -er '.homebrew_formula' "$manifest")"
             echo "manifest=${manifest}"
+            echo "version=${version}"
+            echo "name=${name}"
+            echo "directory=${directory}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Generate source release token
@@ -59,14 +79,32 @@ jobs:
           repositories: ${{ steps.meta.outputs.repo_name }}
           permission-contents: read
 
-      - name: Extract SHA256 values from source release
+      - name: Verify release checksums
         id: checksums
         env:
           GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          TAG: ${{ inputs.tag }}
+          DIRECTORY: ${{ steps.meta.outputs.directory }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+          DOWNLOAD_URL: ${{ steps.meta.outputs.url }}
+          BINARY: ${{ steps.meta.outputs.binary }}
+          MANIFEST: ${{ steps.meta.outputs.manifest }}
         run: |
-          set -eo pipefail
-          gh release download "${{ inputs.tag }}" \
-            --repo "${{ inputs.source_repo }}" \
+          set -euo pipefail
+          if [ "$DIRECTORY" = Casks ]; then
+            mkdir -p homebrew-downloads/source
+            gh release download "$TAG" --repo "$SOURCE_REPO" \
+              --pattern "$ASSET" --dir homebrew-downloads/source
+            curl --fail --location --silent --show-error \
+              "$DOWNLOAD_URL" --output homebrew-downloads/mirrored.pkg
+            cmp "homebrew-downloads/source/$ASSET" homebrew-downloads/mirrored.pkg
+            sha=$(sha256sum homebrew-downloads/mirrored.pkg | cut -d ' ' -f 1)
+            echo "darwin_arm64=$sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$TAG" \
+            --repo "$SOURCE_REPO" \
             --pattern "checksums.txt" \
             --dir .
 
@@ -80,8 +118,8 @@ jobs:
             echo "$sha"
           }
 
-          binary="${{ steps.meta.outputs.binary }}"
-          manifest="${{ steps.meta.outputs.manifest }}"
+          binary="$BINARY"
+          manifest="$MANIFEST"
           configured_sha() {
             local platform="$1"
             if yq -e ".platforms[] | select(. == \"${platform}\")" "$manifest" >/dev/null; then
@@ -120,9 +158,10 @@ jobs:
           token: ${{ steps.tap-token.outputs.token }}
           path: homebrew-tap
 
-      - name: Render formula
+      - name: Render Homebrew package
         env:
-          FORMULA: ${{ steps.meta.outputs.formula }}
+          NAME: ${{ steps.meta.outputs.name }}
+          DIRECTORY: ${{ steps.meta.outputs.directory }}
           VERSION: ${{ steps.meta.outputs.version }}
           SHA_DARWIN_AMD64: ${{ steps.checksums.outputs.darwin_amd64 }}
           SHA_DARWIN_ARM64: ${{ steps.checksums.outputs.darwin_arm64 }}
@@ -130,8 +169,8 @@ jobs:
           SHA_LINUX_ARM64: ${{ steps.checksums.outputs.linux_arm64 }}
         run: |
           set -eo pipefail
-          mkdir -p homebrew-tap/Formula
-          ruby scripts/render_homebrew.rb "templates/${FORMULA}.rb" "homebrew-tap/Formula/${FORMULA}.rb"
+          mkdir -p "homebrew-tap/$DIRECTORY"
+          ruby scripts/render_homebrew.rb "templates/${NAME}.rb" "homebrew-tap/$DIRECTORY/${NAME}.rb"
 
       - name: Create PR on Homebrew tap
         id: create-pr
@@ -139,13 +178,13 @@ jobs:
         with:
           token: ${{ steps.tap-token.outputs.token }}
           path: homebrew-tap
-          branch: update-${{ steps.meta.outputs.formula }}-${{ steps.meta.outputs.version }}
+          branch: update-${{ steps.meta.outputs.name }}-${{ steps.meta.outputs.version }}
           delete-branch: true
-          commit-message: "feat: update ${{ steps.meta.outputs.formula }} to ${{ steps.meta.outputs.version }}"
+          commit-message: "feat: update ${{ steps.meta.outputs.name }} to ${{ steps.meta.outputs.version }}"
           committer: "${{ steps.tap-token.outputs.app-slug }}[bot] <${{ steps.app-user.outputs.user-id }}+${{ steps.tap-token.outputs.app-slug }}[bot]@users.noreply.github.com>"
           author: "${{ steps.tap-token.outputs.app-slug }}[bot] <${{ steps.app-user.outputs.user-id }}+${{ steps.tap-token.outputs.app-slug }}[bot]@users.noreply.github.com>"
-          title: "feat: update ${{ steps.meta.outputs.formula }} to ${{ steps.meta.outputs.version }}"
-          body: "Automated formula update for `${{ inputs.source_repo }}@${{ inputs.tag }}`."
+          title: "feat: update ${{ steps.meta.outputs.name }} to ${{ steps.meta.outputs.version }}"
+          body: "Automated Homebrew update for `${{ inputs.source_repo }}@${{ inputs.tag }}`."
 
       - name: Enable auto-merge
         if: steps.create-pr.outputs.pull-request-number && steps.create-pr.outputs.pull-request-operation != 'closed'
@@ -171,6 +210,6 @@ jobs:
               pullNumber: Number(process.env.PULL_REQUEST),
             });
 
-      - name: Report unchanged Homebrew formula
+      - name: Report unchanged Homebrew package
         if: ${{ !steps.create-pr.outputs.pull-request-number || steps.create-pr.outputs.pull-request-operation == 'closed' }}
-        run: echo 'Homebrew formula is already up to date.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Homebrew package is already up to date.' >> "$GITHUB_STEP_SUMMARY"

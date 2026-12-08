@@ -54,7 +54,7 @@ jobs:
           manifest="packages/${SOURCE_REPO##*/}/manifest.yaml"
           test -f "$manifest"
           echo "post_publish=$(bash scripts/post_publish_hooks.sh "$manifest")" >> "$GITHUB_OUTPUT"
-          if grep -q '^homebrew_formula:' "$manifest"; then
+          if grep -Eq '^homebrew_(formula|cask):' "$manifest"; then
             echo 'homebrew=true' >> "$GITHUB_OUTPUT"
           else
             echo 'homebrew=false' >> "$GITHUB_OUTPUT"
