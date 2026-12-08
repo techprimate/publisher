@@ -1,4 +1,6 @@
 package: audiopatch
+homebrew_cask: audiopatch-hal
+homebrew_cask_asset: AudioPatch-HAL-Installer.pkg
 tag_pattern: '^hal-v([0-9]+\.[0-9]+\.[0-9]+)$'
 downloads:
   - asset: AudioPatch-HAL-Installer.pkg
