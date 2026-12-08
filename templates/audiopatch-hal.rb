@@ -5,7 +5,7 @@ cask "audiopatch-hal" do
   url "https://packages.techprimate.com/audiopatch/downloads/v#{version}/AudioPatch-HAL-Installer.pkg"
   name "AudioPatch HAL Plug-in"
   desc "Virtual microphone driver for AudioPatch"
-  homepage "https://github.com/techprimate/AudioPatch"
+  homepage "https://audiopatch.app/"
 
   depends_on arch: :arm64
   depends_on macos: :golden_gate
